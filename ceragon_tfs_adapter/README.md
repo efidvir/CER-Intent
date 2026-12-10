@@ -116,14 +116,18 @@ The catalog drives:
 
 ---
 
-## Bundled YANG 1.1 Schema Catalog (85 Modules — 100% Closure)
+## YANG 1.1 Schemas: Bundled Standard Modules, Vendor Modules from `CERAGON_YANG_PATH`
 
-`ceragon_tfs_adapter/schemas/yang/` bundles **85 YANG 1.1 modules and submodules** with zero missing `import` or `include` dependencies (`validate_schema_closure()`):
+`ceragon_tfs_adapter/schemas/yang/` bundles only the **standard modules** (47 files): IETF (`ietf-microwave-radio-link` (RFC 8561), `ietf-microwave-types`, `ietf-interfaces` (RFC 8343), `ietf-ip`, `ietf-hardware` (RFC 8348), `ietf-system`, `ietf-ptp` (RFC 8575), NETCONF/RESTCONF, NMDA, the `ietf-snmp-*` submodules), IEEE (`ieee802-dot1q-types`, `ieee802-dot1q-cfm-types`, `ieee802-dot1q-sched` (802.1Qbv), `ieee802-dot1ae-macsec` (802.1AE)), IANA, SNMP MIBs and Clixon. They close on their own (`validate_schema_closure()`).
 
-- **MultiHaul TG & Clixon/NACM/SNMP (`siklu_tg`, 62 schemas)**: All 51 modules and 11 `ietf-snmp-*` submodules advertised by physical hardware (`radio-bridge-tg-radio-common`, `radio-bridge-tg-radio-dn`, `radio-bridge-tg-user-bridge`, `radio-bridge-tg-bond`, `radio-bridge-tg-tunnel`, `radio-bridge-tg-pm`, `radio-bridge-tg-events`, `radio-bridge-tg-ptp`, `radio-bridge-tg-gps`, `radio-bridge-tg-rollback`, etc.). Also supports live on-device retrieval via RFC 6022 `POST /restconf/operations/ietf-netconf-monitoring:get-schema` and RFC 8525 `/restconf/data/ietf-yang-library:yang-library`.
-- **EtherHaul E-Band / V-Band P2P (`siklu_eh`)**: `radio-bridge-eh-radio.yang` plus shared `radio-bridge-tg-*` bridge, bonding, and PM modules.
-- **FibeAir IP-20, IP-50 & IP-100 CeraOS (`ceraos`, 10 modules)**: `ceragon-common-types`, `ceragon-radio-link`, `ceragon-qos`, `ceragon-protection`, `ceragon-slice`, `ceragon-multiband`, `ceragon-sync`, `ceragon-macsec`, `ceragon-oran-xhaul`, and `ceragon-pm-telemetry`.
-- **Standard IETF / IEEE / IANA Transport Modules (12 modules)**: `ietf-microwave-radio-link` (RFC 8561), `ietf-microwave-types`, `ietf-interfaces` (RFC 8343), `iana-if-type`, `ietf-ip`, `ietf-hardware` (RFC 8348), `iana-hardware`, `ietf-system`, `ietf-ptp` (RFC 8575), `ieee802-dot1q-types`, `ieee802-dot1q-sched` (IEEE 802.1Qbv TAS), and `ieee802-dot1ae-macsec` (IEEE 802.1AE MACsec).
+The **Ceragon and Siklu modules are not in the package or the repository**: `ceragon-*` (CeraOS: IP-20, IP-50, IP-100), `radio-bridge-tg-*` (MultiHaul TG), `radio-bridge-eh-radio` (EtherHaul), and the Siklu-extended `ieee802-dot1q-cfm` with `ieee802-dot1q-cfm-deviations`. Put them in a directory outside the repository, for example a volume mounted into the container, and point `CERAGON_YANG_PATH` at it (several directories are separated by `os.pathsep`). Directories in `CERAGON_YANG_PATH` are searched before the bundled modules:
+
+```bash
+export CERAGON_YANG_PATH=/path/to/ceragon-yang
+ceragon-tfs-adapter schemas validate   # closure over the vendor and the standard modules
+```
+
+The adapter works without the vendor modules. They serve the schema inspection commands and the offline fallback of `download_schema()`; on a live device, modules are read with RFC 6022 `POST /restconf/operations/ietf-netconf-monitoring:get-schema` and RFC 8525 `/restconf/data/ietf-yang-library:yang-library`.
 
 ---
 

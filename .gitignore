@@ -33,3 +33,13 @@ Yossi/
 Thumbs.db
 .vscode/
 .idea/
+
+# Built packages: a wheel carries whatever schemas/yang holds
+dist/
+
+# Ceragon and Siklu YANG modules stay outside the repository (CERAGON_YANG_PATH)
+**/schemas/yang/ceragon-*.yang
+**/schemas/yang/radio-bridge-*.yang
+**/schemas/yang/ieee802-dot1q-cfm.yang
+**/schemas/yang/ieee802-dot1q-cfm@*.yang
+**/schemas/yang/ieee802-dot1q-cfm-deviations*.yang

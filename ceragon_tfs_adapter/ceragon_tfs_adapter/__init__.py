@@ -4,7 +4,8 @@ Ceragon TeraFlowSDN (TFS) REST Adapter
 Connects the Ceragon wireless transport portfolio to ETSI TeraFlowSDN via REST / RESTCONF (RFC 8040):
 FibeAir IP-20, IP-50, IP-100 (CeraOS) and Siklu EtherHaul / MultiHaul TG.
 See ``ceragon_tfs_adapter.portfolio`` for the model catalog and capability matrix,
-and ``ceragon_tfs_adapter.schemas`` for the 85-module YANG 1.1 schema repository.
+and ``ceragon_tfs_adapter.schemas`` for the YANG 1.1 schemas: the standard modules are bundled,
+the Ceragon and Siklu modules are read from the directories in ``CERAGON_YANG_PATH``.
 """
 
 from ceragon_tfs_adapter.config import AdapterConfig

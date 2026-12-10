@@ -1,21 +1,39 @@
 """
 Ceragon YANG Schema Repository & Accessor
 ==========================================
-Bundles the complete 84-module YANG 1.1 schema catalog covering the entire
-Ceragon & Siklu product portfolio:
-  - MultiHaul TG (N366, T261, T265, T280, TU-260) — radio-bridge-tg-* + Clixon/NACM/SNMP
-  - EtherHaul (EH-500TX .. EH-8010FX)             — radio-bridge-eh-radio + radio-bridge-tg-*
-  - FibeAir IP-20, IP-50, IP-100 (CeraOS)         — ceragon-* + RFC 8561 ietf-microwave-radio-link
-  - Standard IETF / IEEE / IANA transport modules — ietf-interfaces, ietf-hardware, ietf-system,
-    ietf-ip, ietf-ptp, ieee802-dot1q-sched (802.1Qbv), ieee802-dot1ae-macsec (802.1AE)
+Reads the YANG 1.1 modules of the Ceragon & Siklu product portfolio from a search path:
+
+1. The directories named in ``CERAGON_YANG_PATH`` (separated by ``os.pathsep``), for
+   example a volume mounted into the container. The vendor modules live there; they
+   are not part of this package or its repository:
+     - MultiHaul TG (N366, T261, T265, T280, TU-260) — radio-bridge-tg-*, the Siklu-extended
+       ieee802-dot1q-cfm and ieee802-dot1q-cfm-deviations
+     - EtherHaul (EH-500TX .. EH-8010FX)             — radio-bridge-eh-radio + radio-bridge-tg-*
+     - FibeAir IP-20, IP-50, IP-100 (CeraOS)         — ceragon-*
+2. ``schemas/yang/`` in this package, which bundles the standard modules only: IETF
+   (ietf-interfaces, ietf-hardware, ietf-system, ietf-ip, ietf-ptp, RFC 8561
+   ietf-microwave-radio-link, NETCONF/RESTCONF, SNMP), IEEE (ieee802-dot1q-sched
+   (802.1Qbv), ieee802-dot1ae-macsec (802.1AE), 802.1Q types), IANA, SNMP MIBs and Clixon.
+
+A module found in an earlier directory takes precedence over the same module later
+on the path. Without ``CERAGON_YANG_PATH`` only the standard modules are available;
+the driver works without the vendor modules, which serve schema inspection and the
+offline fallback of ``get-schema``.
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+#: Standard modules bundled with the package.
 SCHEMAS_DIR = Path(__file__).resolve().parent / "yang"
+
+#: Environment variable naming the directories that hold the vendor modules.
+YANG_PATH_ENV = "CERAGON_YANG_PATH"
+
+_MODULE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]*$")
 
 _COMMENT_AND_STR_RE = re.compile(
     r'/\*.*?\*/|//[^\r\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
@@ -37,21 +55,47 @@ _NOTIFICATION_RE = re.compile(r"^\s*notification\s+([A-Za-z0-9_\-\.]+)\s*(?:\{|;
 _FEATURE_RE = re.compile(r"^\s*feature\s+([A-Za-z0-9_\-\.]+)\s*(?:\{|;)", re.MULTILINE)
 
 
+def schema_search_path() -> List[Path]:
+    """Return the directories searched for YANG modules: ``CERAGON_YANG_PATH`` entries, then ``SCHEMAS_DIR``."""
+    dirs: List[Path] = []
+    for entry in os.environ.get(YANG_PATH_ENV, "").split(os.pathsep):
+        entry = entry.strip()
+        if not entry:
+            continue
+        path = Path(entry).expanduser().resolve()
+        if path.is_dir() and path not in dirs:
+            dirs.append(path)
+    if SCHEMAS_DIR not in dirs:
+        dirs.append(SCHEMAS_DIR)
+    return dirs
+
+
 def list_schemas() -> List[str]:
-    """Return a sorted list of all available YANG module/submodule names."""
-    if not SCHEMAS_DIR.exists():
-        return []
-    return sorted([f.stem.split("@")[0] for f in SCHEMAS_DIR.glob("*.yang")])
+    """Return a sorted list of the YANG module/submodule names found on the search path."""
+    names = set()
+    for directory in schema_search_path():
+        if directory.is_dir():
+            names.update(f.stem.split("@")[0] for f in directory.glob("*.yang"))
+    return sorted(names)
 
 
 def get_schema_path(module_name: str) -> Optional[Path]:
-    """Return the absolute Path to a given YANG module file, or None if not found."""
+    """Return the absolute Path to a given YANG module file, or None if not found.
+
+    The first directory on the search path that holds the module wins; within a
+    directory, ``<name>.yang`` comes before the latest ``<name>@<revision>.yang``.
+    """
     clean_name = module_name.removesuffix(".yang").split("@")[0]
-    path = SCHEMAS_DIR / f"{clean_name}.yang"
-    if path.exists():
-        return path
-    matches = list(SCHEMAS_DIR.glob(f"{clean_name}@*.yang"))
-    return matches[0] if matches else None
+    if not _MODULE_NAME_RE.match(clean_name):
+        return None
+    for directory in schema_search_path():
+        path = directory / f"{clean_name}.yang"
+        if path.is_file():
+            return path
+        matches = sorted(directory.glob(f"{clean_name}@*.yang"))
+        if matches:
+            return matches[-1]
+    return None
 
 
 def get_schema_content(module_name: str) -> Optional[str]:
@@ -63,7 +107,7 @@ def get_schema_content(module_name: str) -> Optional[str]:
 
 
 def get_all_schemas() -> Dict[str, str]:
-    """Return a dictionary mapping module_name -> raw YANG content for all bundled modules."""
+    """Return a dictionary mapping module_name -> raw YANG content for every module on the search path."""
     res: Dict[str, str] = {}
     for mod in list_schemas():
         content = get_schema_content(mod)
@@ -130,7 +174,7 @@ def get_schema_metadata(module_name: str) -> Optional[Dict[str, Any]]:
 
 
 def list_schema_catalog() -> List[Dict[str, Any]]:
-    """Return metadata for every bundled YANG module and submodule."""
+    """Return metadata for every YANG module and submodule on the search path."""
     out: List[Dict[str, Any]] = []
     for mod in list_schemas():
         meta = get_schema_metadata(mod)
@@ -169,16 +213,21 @@ def get_schemas_for_family(family_or_flavor: str) -> List[str]:
 def validate_schema_closure() -> Tuple[bool, Dict[str, Any]]:
     """
     Verify that:
-      1. Every 'import' and 'include' across all bundled YANG files resolves to a bundled file.
+      1. Every 'import' and 'include' across the YANG files on the search path resolves to a file on it.
       2. Every YANG file has balanced curly braces '{' and '}'.
+    ``external_schemas`` counts the modules read from ``CERAGON_YANG_PATH`` rather than the package.
     """
     available = set(list_schemas())
     missing_deps: Dict[str, List[str]] = {}
     unbalanced: List[str] = []
     total_rpcs = 0
     total_notifications = 0
+    external = 0
 
     for mod in sorted(available):
+        path = get_schema_path(mod)
+        if path is not None and path.parent != SCHEMAS_DIR:
+            external += 1
         raw = get_schema_content(mod) or ""
         stripped = _strip_comments_and_strings(raw)
         if stripped.count("{") != stripped.count("}") or stripped.count("{") == 0:
@@ -196,6 +245,7 @@ def validate_schema_closure() -> Tuple[bool, Dict[str, Any]]:
     return ok, {
         "closure_complete": ok,
         "total_schemas": len(available),
+        "external_schemas": external,
         "total_rpcs": total_rpcs,
         "total_notifications": total_notifications,
         "missing_dependencies": missing_deps,
