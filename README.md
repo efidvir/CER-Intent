@@ -108,9 +108,9 @@ python run.py
 
 ## Ceragon Portfolio & YANG 1.1 Schema Support
 
-The [`ceragon_tfs_adapter`](file:///c:/CER_Intent/ceragon_tfs_adapter/README.md) supports the full Ceragon & Siklu product portfolio with **100% YANG 1.1 schema closure (84 modules/submodules, 58 RPCs, 5 notifications)**:
+The [`ceragon_tfs_adapter`](file:///c:/CER_Intent/ceragon_tfs_adapter/README.md) supports the full Ceragon & Siklu product portfolio. It bundles the standard YANG 1.1 modules; the Ceragon and Siklu modules stay outside the repository and are read from the directories in `CERAGON_YANG_PATH`:
 
-| Product Family | Models Covered | API Flavor | Bundled YANG Schemas |
+| Product Family | Models Covered | API Flavor | YANG Schemas |
 |---|---|---|---|
 | **MultiHaul TG** (60 GHz Terragraph) | `MH-T261` *(lab-verified at `192.168.1.225`)*, `MH-T260`, `MH-T265`, `MH-T280`, `MH-N265`, `MH-N366`, `MH-N367` + family fallback | `siklu_tg` | 62 modules (`radio-bridge-tg-*`, `ietf-snmp-*`, NMDA/RESTCONF) |
 | **EtherHaul** (70/80 GHz E-Band & 60 GHz PtP) | `EH-614TX`, `EH-710TX`, `EH-1200TX`, `EH-1200FX`, `EH-2500FX`, `EH-8010FX`, `EH-8020FX` + family fallback | `siklu_eh` | `radio-bridge-eh-radio.yang` + shared `radio-bridge-tg-*` & standard models |
@@ -175,7 +175,7 @@ python run.py
 | `GET` | `/api/v1/devices` | List all nodes and links |
 | `GET` | `/api/v1/devices/<id>/state` | Device running config |
 | `GET` | `/api/v1/adapter/portfolio` | Full Ceragon product catalog (5 families, 36 models) |
-| `GET` | `/api/v1/adapter/schemas` | Bundled YANG 1.1 schema catalog + dependency closure report |
+| `GET` | `/api/v1/adapter/schemas` | YANG 1.1 schema catalog (bundled and `CERAGON_YANG_PATH` modules) + dependency closure report |
 | `GET` | `/api/v1/adapter/schemas/<module>` | Raw YANG text + parsed metadata for a specific module |
 | `GET` | `/api/v1/adapter/telemetry` | Live northbound PM telemetry & event stream from device |
 | `POST` | `/api/v1/adapter/control` | Direct southbound SetConfig/DeleteConfig across all 12 domains |
@@ -271,7 +271,7 @@ CER_Intent/
 │   └── api/
 │       ├── server.py         # Flask REST + Socket.IO
 │       └── digital_twin_routes.py  # NS-3 & TeraFlowSDN Digital Twin API
-├── ceragon_tfs_adapter/      # TeraFlowSDN Ceragon RESTCONF/YANG Adapter (84 YANGs)
+├── ceragon_tfs_adapter/      # TeraFlowSDN Ceragon RESTCONF/YANG Adapter (standard YANGs)
 ├── ns3_ceragon/              # NS-3.45 Functional Twin C++ module (contrib/ceragon)
 │   ├── contrib/ceragon/      # Model, helper, 11-test suite, 6 examples, Sphinx docs
 │   ├── tools/                # CER-Intent / TeraFlowSDN -> .twin topology converter

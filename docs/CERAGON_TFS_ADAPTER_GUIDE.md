@@ -86,8 +86,8 @@ cd ceragon_tfs_adapter
 pip install -e .
 ```
 
-### Option B: Deploy Pre-Built Wheel (.whl)
-A pre-built wheel is packaged and stored in `dist/`:
+### Option B: Deploy a Wheel (.whl)
+The repository keeps no pre-built wheel; build one first (Option C), then:
 ```bash
 pip install ceragon_tfs_adapter/dist/ceragon_tfs_adapter-1.0.0-py3-none-any.whl
 ```

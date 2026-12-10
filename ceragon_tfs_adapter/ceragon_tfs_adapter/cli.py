@@ -223,15 +223,16 @@ def schemas() -> None:
 @schemas.command("list")
 @click.option("--family", default=None, help="Filter by family/API flavor (siklu_tg, siklu_eh, ceraos).")
 def schemas_list(family: str | None) -> None:
-    """List bundled Ceragon YANG schemas."""
+    """List the Ceragon YANG schemas on the search path (CERAGON_YANG_PATH, then the bundled ones)."""
     from ceragon_tfs_adapter.schemas import (
-        SCHEMAS_DIR,
         get_schema_metadata,
         get_schemas_for_family,
         list_schemas,
+        schema_search_path,
     )
     mods = get_schemas_for_family(family) if family else list_schemas()
-    click.secho(f"\n[*] Bundled Ceragon YANG Schemas ({len(mods)} modules in {SCHEMAS_DIR}):", fg="cyan", bold=True)
+    search_path = ", ".join(str(d) for d in schema_search_path())
+    click.secho(f"\n[*] Ceragon YANG Schemas ({len(mods)} modules in {search_path}):", fg="cyan", bold=True)
     for m in mods:
         meta = get_schema_metadata(m) or {}
         scope = meta.get("family_scope", "std").upper()
@@ -266,17 +267,17 @@ def schemas_show(module_name: str) -> None:
 @schemas.command("export")
 @click.option("--output-dir", "-o", default="./yang_schemas", help="Directory to export schemas into.")
 def schemas_export(output_dir: str) -> None:
-    """Export all bundled YANG schema files to a specified directory."""
+    """Export the YANG schema files on the search path to a specified directory."""
     import shutil
     from pathlib import Path
-    from ceragon_tfs_adapter.schemas import SCHEMAS_DIR, list_schemas
+    from ceragon_tfs_adapter.schemas import get_schema_path, list_schemas
 
     out = Path(output_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     mods = list_schemas()
     for m in mods:
-        src = SCHEMAS_DIR / f"{m}.yang"
-        if src.exists():
+        src = get_schema_path(m)
+        if src is not None:
             shutil.copy(src, out / f"{m}.yang")
     click.secho(f"[+] Successfully exported {len(mods)} YANG schemas to: {out}", fg="green", bold=True)
 
