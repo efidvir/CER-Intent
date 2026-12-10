@@ -12,8 +12,10 @@ from ceragon_tfs_adapter.config import AdapterConfig
 from ceragon_tfs_adapter.driver import TFSCeragonDriver
 from ceragon_tfs_adapter.mapper import CeragonTFSMapper
 from ceragon_tfs_adapter.schemas import (
+    YANG_PATH_ENV,
     get_schema_content,
     get_schema_metadata,
+    get_schema_path,
     get_schemas_for_family,
     list_schemas,
     validate_schema_closure,
@@ -21,40 +23,98 @@ from ceragon_tfs_adapter.schemas import (
 
 
 # ── 1. YANG Schema Bundle & Closure Verification ─────────────────────────────
+# The standard modules are bundled. The Ceragon and Siklu modules stay outside the
+# repository (CERAGON_YANG_PATH); neutral stand-ins cover the code paths that use them.
 
-def test_yang_schema_closure_and_completeness():
+VENDOR_SKIP = (
+    "Ceragon/Siklu YANG modules are kept outside the repository; "
+    "set CERAGON_YANG_PATH to their directory to run this check"
+)
+
+VENDOR_MODULE_SCOPES = [
+    ("radio-bridge-tg-radio-common", "siklu_tg"),
+    ("radio-bridge-tg-radio-dn", "siklu_tg"),
+    ("radio-bridge-tg-user-bridge", "siklu_tg"),
+    ("radio-bridge-tg-bond", "siklu_tg"),
+    ("radio-bridge-tg-pm", "siklu_tg"),
+    ("radio-bridge-tg-events", "siklu_tg"),
+    ("radio-bridge-eh-radio", "siklu_eh"),
+    ("ceragon-common-types", "ceraos"),
+    ("ceragon-radio-link", "ceraos"),
+    ("ceragon-qos", "ceraos"),
+    ("ceragon-protection", "ceraos"),
+    ("ceragon-slice", "ceraos"),
+    ("ceragon-multiband", "ceraos"),
+    ("ceragon-sync", "ceraos"),
+    ("ceragon-macsec", "ceraos"),
+    ("ceragon-oran-xhaul", "ceraos"),
+    ("ceragon-pm-telemetry", "ceraos"),
+]
+
+STAND_INS = {
+    "ceragon-stand-in-radio": ("ceraos", "import ietf-interfaces { prefix if; }"),
+    "radio-bridge-tg-stand-in": ("siklu_tg", "import ietf-yang-types { prefix yang; }"),
+    "radio-bridge-eh-stand-in": ("siklu_eh", "import ietf-inet-types { prefix inet; }"),
+}
+
+
+@pytest.fixture
+def stand_in_yang_path(tmp_path, monkeypatch):
+    """A CERAGON_YANG_PATH directory holding neutral stand-ins for the vendor modules."""
+    for name, (_, imports) in STAND_INS.items():
+        (tmp_path / f"{name}.yang").write_text(
+            f'module {name} {{\n  yang-version 1.1;\n  namespace "urn:example:{name}";\n'
+            f"  prefix s;\n  {imports}\n  rpc reset-stand-in;\n}}\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setenv(YANG_PATH_ENV, str(tmp_path))
+    return tmp_path
+
+
+def test_bundled_standard_modules_are_closed(monkeypatch):
+    monkeypatch.delenv(YANG_PATH_ENV, raising=False)
     ok, report = validate_schema_closure()
     assert ok is True, f"YANG closure failed: {report}"
     assert report["missing_dependencies"] == {}
     assert report["unbalanced_modules"] == []
-    assert report["total_schemas"] == 84
+    assert report["total_schemas"] == 47
+    assert report["external_schemas"] == 0
+    assert not [m for m in list_schemas() if m.startswith(("ceragon-", "radio-bridge-"))]
+
+
+def test_yang_schema_closure_with_stand_ins(stand_in_yang_path):
+    ok, report = validate_schema_closure()
+    assert ok is True, f"YANG closure failed: {report}"
+    assert report["total_schemas"] == 47 + len(STAND_INS)
+    assert report["external_schemas"] == len(STAND_INS)
+    assert report["total_rpcs"] >= len(STAND_INS)
+
+
+def test_yang_schema_closure_and_completeness():
+    if not all(get_schema_path(m) for m, _ in VENDOR_MODULE_SCOPES):
+        pytest.skip(VENDOR_SKIP)
+    ok, report = validate_schema_closure()
+    assert ok is True, f"YANG closure failed: {report}"
+    assert report["missing_dependencies"] == {}
+    assert report["unbalanced_modules"] == []
+    assert report["total_schemas"] >= 84
     assert report["total_rpcs"] >= 15
     assert report["total_notifications"] >= 3
+    for module_name, expected_scope in VENDOR_MODULE_SCOPES:
+        content = get_schema_content(module_name)
+        assert content is not None and len(content) > 100
+        meta = get_schema_metadata(module_name)
+        assert meta is not None
+        assert meta["name"] == module_name
+        assert meta["family_scope"] == expected_scope
 
 
 @pytest.mark.parametrize(
     "module_name,expected_scope",
     [
-        ("radio-bridge-tg-radio-common", "siklu_tg"),
-        ("radio-bridge-tg-radio-dn", "siklu_tg"),
-        ("radio-bridge-tg-user-bridge", "siklu_tg"),
-        ("radio-bridge-tg-bond", "siklu_tg"),
-        ("radio-bridge-tg-pm", "siklu_tg"),
-        ("radio-bridge-tg-events", "siklu_tg"),
         ("ietf-snmp-common", "standard"),
         ("ietf-snmp-usm", "standard"),
         ("ietf-snmp-vacm", "standard"),
-        ("radio-bridge-eh-radio", "siklu_eh"),
-        ("ceragon-common-types", "ceraos"),
-        ("ceragon-radio-link", "ceraos"),
-        ("ceragon-qos", "ceraos"),
-        ("ceragon-protection", "ceraos"),
-        ("ceragon-slice", "ceraos"),
-        ("ceragon-multiband", "ceraos"),
-        ("ceragon-sync", "ceraos"),
-        ("ceragon-macsec", "ceraos"),
-        ("ceragon-oran-xhaul", "ceraos"),
-        ("ceragon-pm-telemetry", "ceraos"),
         ("ietf-microwave-radio-link", "ceraos"),
         ("ietf-interfaces", "standard"),
         ("ietf-hardware", "standard"),
@@ -73,14 +133,27 @@ def test_portfolio_yang_modules_present_and_parsed(module_name: str, expected_sc
     assert meta["family_scope"] == expected_scope
 
 
-def test_family_schema_filtering():
+def test_stand_in_modules_parsed(stand_in_yang_path):
+    for name, (expected_scope, _) in STAND_INS.items():
+        meta = get_schema_metadata(name)
+        assert meta is not None
+        assert meta["name"] == name
+        assert meta["family_scope"] == expected_scope
+        assert meta["namespace"] == f"urn:example:{name}"
+        assert meta["rpcs"] == ["reset-stand-in"]
+
+
+def test_family_schema_filtering(stand_in_yang_path):
     tg_mods = get_schemas_for_family("siklu_tg")
     eh_mods = get_schemas_for_family("siklu_eh")
     cera_mods = get_schemas_for_family("ceraos")
 
-    assert "radio-bridge-tg-radio-common" in tg_mods
-    assert "radio-bridge-eh-radio" in eh_mods
-    assert "ceragon-radio-link" in cera_mods
+    assert "radio-bridge-tg-stand-in" in tg_mods
+    assert "radio-bridge-tg-stand-in" in eh_mods
+    assert "radio-bridge-eh-stand-in" in eh_mods
+    assert "radio-bridge-eh-stand-in" not in tg_mods
+    assert "ceragon-stand-in-radio" in cera_mods
+    assert "ceragon-stand-in-radio" not in tg_mods
     assert "ietf-microwave-radio-link" in cera_mods
 
 
