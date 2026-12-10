@@ -167,6 +167,7 @@ Everything is optional; see `.env.example` and the [intent manager's table](INTE
 | `CER_AUTH`, `CER_AUTH_TOKENS_FILE` | `headers` | sign-in |
 | `CER_READY_REQUIRE` | unset | dependencies `/readyz` waits for |
 | `CER_IMF_LLM` + key | `none` | a language model's reading beside the rules' |
+| `CERAGON_YANG_PATH` | unset | directories holding the Ceragon and Siklu YANG modules, which the image does not carry (mount them as a volume); only schema inspection uses them |
 | `STATE_FILE`, `AUDIT_LOG_FILE`, `CER_IMF_STORE`, `CER_IMF_AUTO_STATE` | `/app/data/...` | runtime state, on the data volume |
 
 ## Troubleshooting
