@@ -104,6 +104,43 @@ def test_a_viewer_may_ask_but_nothing_else_changes(make, tokens):
     assert c.get("/api/v2/intents").status_code == 200                                    # reading stays open
 
 
+def test_a_viewer_cannot_suspend_or_resume_what_runs(make, tokens):
+    c, m, nsc = make(CER_AUTH="token", CER_AUTH_TOKENS_FILE=tokens)
+    r = c.post("/api/v2/converse", json={"session": "s", "text": "Connect region-a and edge with 50 Mbps"}, headers=bearer(OPERATOR))
+    rec = m.store.get(r.get_json()["intent"]["id"])
+    url = f"/api/v2/intents/{rec.id}"
+    assert c.post(f"{url}/suspend", headers=bearer(VIEWER)).status_code == 403 and rec.name in nsc.slices
+    assert c.post(f"{url}/suspend", headers=bearer(OPERATOR)).status_code == 200 and rec.name not in nsc.slices
+    assert c.post(f"{url}/resume", headers=bearer(VIEWER)).status_code == 403 and rec.name not in nsc.slices
+    assert c.post(f"{url}/resume", headers=bearer(OPERATOR)).status_code == 200 and rec.name in nsc.slices
+
+
+@pytest.mark.parametrize("mode", ["token", "headers"])
+def test_a_head_request_reads_and_never_writes(make, tokens, mode):
+    from cer_intent.api.restconf_routes import get_nsc
+    c, _, _ = make(CER_AUTH=mode, CER_AUTH_TOKENS_FILE=tokens)
+    rfc = "/restconf/data/ietf-network-slice-service:network-slice-services"
+    sdps = [{"node_id": "region-a", "tp_id": "eth1", "vlan_id": 120}, {"node_id": "edge", "tp_id": "eth1", "vlan_id": 120}]
+    with c.application.app_context():
+        nsc = get_nsc()
+    before = (set(nsc.slices), set(nsc.templates), set(nsc.tvr_schedules))
+    for path, status in ((f"{rfc}/slice-service", 200), (f"{rfc}/slice-service=by-head", 404),
+                         (f"{rfc}/slo-sle-templates/slo-sle-template", 200),
+                         ("/restconf/data/ietf-tvr-topology:tvr-schedules", 200)):
+        r = c.head(path, json={"id": "by-head", "sdps": sdps, "slos": {"bandwidth_mbps": 50}})
+        assert (r.status_code, r.data) == (status, b""), path          # as GET answers, without the body
+    assert (set(nsc.slices), set(nsc.templates), set(nsc.tvr_schedules)) == before
+
+
+def test_the_sign_in_page_keeps_next_on_this_server_and_out_of_its_html(make, tokens):
+    c, _, _ = make(CER_AUTH="token", CER_AUTH_TOKENS_FILE=tokens)
+    page = c.get("/login", query_string={"next": '/"><script>alert(1)</script>'}).get_data(as_text=True)
+    assert "<script>" not in page and "&lt;script&gt;" in page
+    for target in ("//evil.example", "/\t/evil.example", "/\\evil.example", "/\n/evil.example", "https://evil.example"):
+        assert c.post("/login", data={"token": OPERATOR, "next": target}).headers["Location"] == "/", target
+    assert c.post("/login", data={"token": OPERATOR, "next": "/a/b.html?x=1&y=2"}).headers["Location"] == "/a/b.html?x=1&y=2"
+
+
 def test_closed_reading_and_the_sign_in_cookie(make, tokens):
     c, _, _ = make(CER_AUTH="token", CER_AUTH_TOKENS_FILE=tokens, CER_AUTH_OPEN_READ="0")
     assert c.get("/api/v2/intents").status_code == 401

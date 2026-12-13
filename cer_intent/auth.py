@@ -33,9 +33,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import json
 import logging
 import os
+import re
 import secrets
 from datetime import timedelta
 from pathlib import Path
@@ -146,8 +148,13 @@ button{padding:8px 14px;border-radius:7px;border:0;background:#0ea5e9;color:#fff
 
 
 def _safe_next(target: Optional[str]) -> str:
+    """A path on this server, or "/": browsers read a backslash as a slash and drop tabs and line breaks."""
     target = target or "/"
-    return target if target.startswith("/") and not target.startswith("//") else "/"
+    return target if target.startswith("/") and not re.match(r"//|.*[\\\x00-\x20]", target, re.S) else "/"
+
+
+def _login_page(target: str, error: str = "") -> str:
+    return LOGIN_PAGE.replace("{next}", html.escape(target, quote=True)).replace("{error}", error)
 
 
 def install(app: Flask) -> Auth:
@@ -163,6 +170,10 @@ def install(app: Flask) -> Auth:
     @app.before_request
     def _check():
         g.identity = None
+        if request.method == "HEAD":
+            # Flask answers HEAD on every GET route. A handler that reads "GET, or else create" would take it
+            # for a write, and the check below for a read: let the handler see GET (the reply stays empty).
+            request.method = "GET"
         if auth.mode != "token" or request.environ.get(INTERNAL) or request.method == "OPTIONS":
             return None
         g.identity = auth.identity()
@@ -193,13 +204,13 @@ def install(app: Flask) -> Auth:
         if auth.mode != "token":
             return redirect(nxt)
         if request.method == "GET":
-            return LOGIN_PAGE.replace("{next}", nxt).replace("{error}", "")
+            return _login_page(nxt)
         token = (request.get_json(silent=True) or {}).get("token") if request.is_json else request.form.get("token")
         ident = auth.lookup(token)
         if ident is None:
             if request.is_json:
                 return jsonify({"error": "unknown token"}), 401
-            return LOGIN_PAGE.replace("{next}", nxt).replace("{error}", "Unknown token."), 401
+            return _login_page(nxt, "Unknown token."), 401
         session.clear()
         session["tok"] = _sha(token.strip())
         session.permanent = True

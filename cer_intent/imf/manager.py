@@ -515,6 +515,8 @@ class IntentManager:
     def suspend(self, rid: str, who: str = "operator", role: str = "operator") -> IntentRecord:
         with self.lock:
             rec = self._get(rid)
+            if role not in self.policy.act_roles:
+                raise ImfError(f"the {role} role cannot suspend intents", 403)
             if rec.state not in (State.ACTIVE, State.DEGRADED):
                 raise ImfError(f"the intent is {rec.state.value}", 409)
             for sid in list(rec.links.get("slices") or []):
@@ -529,6 +531,8 @@ class IntentManager:
     def resume(self, rid: str, who: str = "operator", role: str = "operator") -> IntentRecord:
         with self.lock:
             rec = self._get(rid)
+            if role not in self.policy.act_roles:
+                raise ImfError(f"the {role} role cannot resume intents", 403)
             if rec.state != State.SUSPENDED:
                 raise ImfError(f"the intent is {rec.state.value}", 409)
             for sid in list((rec.links.get("suspended") or {}).keys()):
