@@ -395,8 +395,42 @@ class StandIn:
         self.applied[sid] = report
         return report
 
+    @staticmethod
+    def _check_l2sm(root: Dict[str, Any]) -> None:
+        """
+        What TeraFlowSDN's YANG check (ietf-l2vpn-svc, RFC 8466) refuses in an L2SM request:
+        L3SM's bandwidth leaves, and an access or a service without its mandatory nodes.
+        """
+        for vpn in root["vpn-services"]["vpn-service"]:
+            if not (vpn.get("frame-delivery") or {}).get("multicast-gp-port-mapping"):
+                raise ValueError('Mandatory node "multicast-gp-port-mapping" instance does not exist.')
+        for site in root.get("sites", {}).get("site", []):
+            for acc in site.get("site-network-accesses", {}).get("site-network-access", []):
+                for leaf in ("svc-input-bandwidth", "svc-output-bandwidth"):
+                    if leaf in (acc.get("service") or {}):
+                        raise ValueError(f"site-network-access/service: unknown element '{leaf}'")
+                oam = (acc.get("connection") or {}).get("oam") or {}
+                for leaf in ("md-name", "md-level"):
+                    if leaf not in oam:
+                        raise ValueError(f'Mandatory node "{leaf}" instance does not exist.')
+                if ((acc.get("service") or {}).get("qos") or {}).get("qos-profile"):
+                    # its YANG has only "bidirectional", and the code that reads the request only takes "both"
+                    raise ValueError("Site Network Access QoS Class Direction: no value passes both checks")
+
+    @staticmethod
+    def _check_l3sm(root: Dict[str, Any]) -> None:
+        """RFC 8299's latency boundary is a uint16: TeraFlowSDN's YANG check refuses 10.0."""
+        for site in root.get("sites", {}).get("site", []):
+            for acc in site.get("site-network-accesses", {}).get("site-network-access", []):
+                profile = ((acc.get("service") or {}).get("qos") or {}).get("qos-profile") or {}
+                for cls in (profile.get("classes") or {}).get("class", []):
+                    bound = (cls.get("latency") or {}).get("latency-boundary")
+                    if bound is not None and (isinstance(bound, bool) or not isinstance(bound, int) or not 0 <= bound <= 65535):
+                        raise ValueError(f'class/latency: Invalid type uint16 value "{bound}".')
+
     def create_vpn(self, body: Dict[str, Any], l2: bool) -> Dict[str, Any]:
         root = body.get("ietf-l2vpn-svc:l2vpn-svc" if l2 else "ietf-l3vpn-svc:l3vpn-svc") or body
+        (self._check_l2sm if l2 else self._check_l3sm)(root)
         vpn = root["vpn-services"]["vpn-service"][0]
         name = vpn["vpn-id"]
         accesses = []
@@ -415,7 +449,7 @@ class StandIn:
         bw_bps, latency = None, None
         for _site, device, ep, acc in accesses:
             svc_part = acc.get("service") or {}
-            bw_bps = bw_bps or svc_part.get("svc-input-bandwidth")
+            bw_bps = bw_bps or svc_part.get("svc-input-bandwidth")   # L3SM's leaf; from an L2SM TeraFlowSDN reads none
             for cls in ((svc_part.get("qos") or {}).get("qos-profile") or {}).get("classes", {}).get("class", []):
                 latency = latency or (cls.get("latency") or {}).get("latency-boundary")
             ep_settings: Dict[str, Any] = {}
@@ -463,6 +497,8 @@ class StandIn:
         with self.lock:
             if "service_config" in body:
                 svc["service_config"] = body["service_config"]
+            if "service_constraints" in body:
+                svc["service_constraints"] = body["service_constraints"]
             report = self._apply(svc)
             ok = all(r.get("applied", True) for r in report.values() if r["kind"] == "ceragon")
             svc["service_status"]["service_status"] = "SERVICESTATUS_ACTIVE" if ok else "SERVICESTATUS_FAILED"

@@ -155,7 +155,9 @@ def test_l3sm_has_the_fields_teraflowsdn_reads():
     assert addresses["provider-address"] == "10.10.1.1" and addresses["prefix-length"] == 24
     assert sna["service"]["svc-input-bandwidth"] == 1_000_000_000
     qos = sna["service"]["qos"]["qos-profile"]["classes"]["class"][0]
-    assert qos["class-id"] == "qos-realtime" and qos["latency"]["latency-boundary"] == 10
+    assert qos["class-id"] == "qos-realtime"
+    boundary = qos["latency"]["latency-boundary"]
+    assert boundary == 10 and isinstance(boundary, int)        # a uint16 in RFC 8299: 10.0 is refused
     # TeraFlowSDN takes the access VLAN from a static route with a next hop inside the provider range
     route = site["routing-protocols"]["routing-protocol"][0]["static"]["cascaded-lan-prefixes"]["ipv4-lan-prefixes"][0]
     assert route["lan-tag"] == "300" and route["lan"] == "172.16.1.0/24"
@@ -188,7 +190,55 @@ def test_l2sm_has_the_fields_teraflowsdn_reads():
     sna = svc["sites"]["site"][0]["site-network-accesses"]["site-network-access"][0]
     assert sna["bearer"]["bearer-reference"] == "pe-1:ge-0/0/1"
     assert sna["connection"]["tagged-interface"]["dot1q-vlan-tagged"]["cvlan-id"] == 300
-    assert sna["service"]["svc-output-bandwidth"] == 1_000_000_000
+    # RFC 8466 gives the rate per direction; L3SM's svc-input-bandwidth is refused as an unknown element
+    assert not {"svc-input-bandwidth", "svc-output-bandwidth"} & set(sna["service"])
+    rates = {b["direction"]: b for b in sna["service"]["svc-bandwidth"]["bandwidth"]}
+    assert set(rates) == {"ietf-l2vpn-svc:input-bw", "ietf-l2vpn-svc:output-bw"}
+    assert all((b["cir"], b["cbs"], b["type"], b["vpn-id"]) ==
+               (1_000_000_000, 50_000_000, "ietf-l2vpn-svc:bw-per-svc", "slice-a") for b in rates.values())
+    # nodes RFC 8466 makes mandatory, which TeraFlowSDN's YANG check asks for
+    assert svc["vpn-services"]["vpn-service"][0]["frame-delivery"] == \
+        {"multicast-gp-port-mapping": "ietf-l2vpn-svc:static-mapping"}
+    assert sna["connection"]["oam"] == {"md-name": "cer-intent", "md-level": 0}
+    # no QoS class passes both TeraFlowSDN's YANG check and its reader: the latency goes in as an SLA constraint
+    assert "qos" not in sna["service"]
+
+
+def test_l2sm_without_a_bandwidth_names_none():
+    body = rfc9543(with_ip=False)
+    for construct in body["network-slice-services"]["slice-service"][0]["connection-groups"]["connection-group"][0][
+            "connectivity-construct"]:
+        policy = construct["service-slo-sle-policy"]["slo-policy"]
+        policy["metric-bound"] = [m for m in policy["metric-bound"] if "bandwidth" not in m["metric-type"]]
+    payload, _ = build_l2sm(map_request(body))
+    for site in payload["ietf-l2vpn-svc:l2vpn-svc"]["sites"]["site"]:
+        assert "svc-bandwidth" not in site["site-network-accesses"]["site-network-access"][0]["service"]
+
+
+def test_the_stand_in_refuses_what_teraflowsdns_yang_check_refuses():
+    from emulation.tfs_standin import StandIn
+
+    good = build_l2sm(map_request(rfc9543(with_ip=False)))[0]["ietf-l2vpn-svc:l2vpn-svc"]
+    StandIn._check_l2sm(good)  # pylint: disable=protected-access
+
+    def access(root):
+        return root["sites"]["site"][1]["site-network-accesses"]["site-network-access"][0]
+    for spoil, message in (
+        (lambda r: access(r)["service"].update({"svc-input-bandwidth": 1}), "unknown element 'svc-input-bandwidth'"),
+        (lambda r: access(r)["connection"].pop("oam"), "md-name"),
+        (lambda r: r["vpn-services"]["vpn-service"][0].pop("frame-delivery"), "multicast-gp-port-mapping"),
+        (lambda r: access(r)["service"].update({"qos": {"qos-profile": {"classes": {"class": [{}]}}}}), "QoS Class Direction"),
+    ):
+        bad = copy.deepcopy(good)
+        spoil(bad)
+        with pytest.raises(ValueError, match=message):
+            StandIn._check_l2sm(bad)  # pylint: disable=protected-access
+
+    routed = build_l3sm(map_request(rfc9543()))[0]["ietf-l3vpn-svc:l3vpn-svc"]
+    StandIn._check_l3sm(routed)  # pylint: disable=protected-access
+    access(routed)["service"]["qos"]["qos-profile"]["classes"]["class"][0]["latency"]["latency-boundary"] = 10.0
+    with pytest.raises(ValueError, match="uint16"):
+        StandIn._check_l3sm(routed)  # pylint: disable=protected-access
 
 
 def test_rfc9543_for_a_teraflowsdn_slice_controller():
@@ -250,6 +300,31 @@ def test_controller_realizes_l3vpn_and_sends_radio_settings():
     assert nsc.delete_slice_service("slice-a") == {"slice_id": "slice-a", "status": "withdrawn"}
     assert tfs.names()[-1] == "delete_l3vpn" and "slice-a" not in nsc.slices
     assert nsc.delete_slice_service("slice-a") is None
+
+
+def test_controller_sends_an_l2vpns_rate_as_the_services_capacity():
+    tfs = FakeTFS()
+    nsc = NetworkSliceController(tfs_client=tfs, realization_mode="ietf")
+    res = nsc.create_or_update_slice_service(_with_radio(rfc9543(with_ip=False)))
+    assert res["nsc_pipeline"]["realizer"]["status"] == "sent"
+    assert tfs.names() == ["create_l2vpn", "update_service_constraints"]       # one update: capacity and settings
+    _, args, kwargs = next(c for c in tfs.calls if c[0] == "update_service_constraints")
+    assert args == ("slice-a",) and (kwargs["capacity_gbps"], kwargs["latency_ms"]) == (1.0, 10.0)
+    assert kwargs["settings"] == {"radio": {"frequency_mhz": 62640}, "acm": {"min_modulation": "MCS4"}}
+
+
+def test_controller_keeps_a_latency_rfc8299_cannot_carry():
+    tfs = FakeTFS()
+    nsc = NetworkSliceController(tfs_client=tfs, realization_mode="ietf")
+    res = nsc.create_or_update_slice_service({
+        "id": "urllc", "bandwidth_mbps": 100, "max_latency_ms": 1.5, "realization_technology": "L3VPN",
+        "sdps": [{"node_id": "a", "tp_id": "1", "ip_address": "10.0.0.1/30"},
+                 {"node_id": "b", "tp_id": "1", "ip_address": "10.0.0.2/30"}]})
+    site = res["nsc_pipeline"]["realizer"]["payload"]["ietf-l3vpn-svc:l3vpn-svc"]["sites"]["site"][0]
+    cls = site["site-network-accesses"]["site-network-access"][0]["service"]["qos"]["qos-profile"]["classes"]["class"][0]
+    assert cls["latency"]["latency-boundary"] == 1                              # whole milliseconds, never looser
+    call = next(c for c in tfs.calls if c[0] == "update_service_constraints")
+    assert call[1] == ("urllc",) and call[2] == {"settings": None, "latency_ms": 1.5}
 
 
 def test_controller_delegates_rfc9543_in_nsc_mode():
@@ -420,3 +495,59 @@ def test_restconf_slice_interface(monkeypatch):
     assert client.delete(f"{base}/slice-service=slice-a").status_code == 204
     assert client.delete(f"{base}/slice-service=slice-a").status_code == 404
     reset_shared_controller()
+
+
+# ── one modulation floor per radio hop ─────────────────────────────────────────
+
+def _hop_slice(sid: str, vlan: int, floor: str = None) -> Dict[str, Any]:
+    svc = {"id": sid, "bandwidth_mbps": 100, "realization_technology": "L2VPN",
+           "sdps": [{"id": "1", "node_id": "region-a", "tp_id": "eth1", "vlan_id": vlan},
+                    {"id": "2", "node_id": "edge", "tp_id": "eth1", "vlan_id": vlan}]}
+    if floor:
+        svc["acm"] = {"min_modulation": floor}
+    return svc
+
+
+def test_radios_carry_the_highest_floor_asked_and_drop_back_when_slices_leave(monkeypatch):
+    from cer_intent.nsc.nsc_controller import floor_rank
+
+    assert floor_rank("MCS6") > floor_rank("MCS4") > 0 and floor_rank("256QAM") > floor_rank("16-QAM") > floor_rank("qpsk")
+    tfs = FakeTFS()
+    nsc = NetworkSliceController(tfs_client=tfs, realization_mode="ietf")
+    monkeypatch.setattr(nsc.planner, "compute_constrained_path",
+                        lambda **kw: {"computed_path": ["region-a", "radio-1", "radio-2", "edge"], "feasible": True})
+    monkeypatch.setenv("CER_ACM_BASELINE_FLOOR", "MCS1")
+
+    def settings_since(n):
+        out = []
+        for name, args, kwargs in tfs.calls[n:]:
+            settings = {"update_service_settings": lambda: args[1],
+                        "update_service_constraints": lambda: kwargs.get("settings")}.get(name, lambda: None)()
+            if settings:
+                out.append((args[0], settings["acm"]["min_modulation"]))
+        return out
+
+    nsc.create_or_update_slice_service(_hop_slice("a", 300, "MCS4"))
+    nsc.create_or_update_slice_service(_hop_slice("plain", 320))
+    n = len(tfs.calls)
+    res = nsc.create_or_update_slice_service(_hop_slice("b", 310, "MCS6"))
+    assert settings_since(n) == [("b", "MCS6"), ("a", "MCS6")]          # a carries the hop's floor; plain carries none
+    assert res["hop_floor"]["updated"] == ["a"]
+
+    n = len(tfs.calls)
+    res = nsc.create_or_update_slice_service(_hop_slice("c", 330, "MCS2"))
+    assert settings_since(n) == [("c", "MCS6")] and res["hop_floor"]["requested"] == "MCS2"
+    assert nsc.requests["c"]["acm"] == {"min_modulation": "MCS2"}          # what c asked is kept
+
+    n = len(tfs.calls)
+    res = nsc.delete_slice_service("b")
+    assert sorted(settings_since(n)) == [("a", "MCS4"), ("c", "MCS4")]   # back to the highest that remains
+    n = len(tfs.calls)
+    nsc.delete_slice_service("a")
+    assert settings_since(n) == [("c", "MCS2")]
+
+    n = len(tfs.calls)
+    res = nsc.delete_slice_service("c")                                   # the last floor hands back the baseline
+    assert settings_since(n) == [("c", "MCS1")] and res["hop_floor"]["applied"] == "MCS1"
+    assert [c[0] for c in tfs.calls[n:]][-1] == "delete_l2vpn"
+    assert nsc.hop_floors == {}
