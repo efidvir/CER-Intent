@@ -142,3 +142,17 @@ def test_teraflowsdn_services_cer_intent_did_not_make_count_as_load():
     assert s.source == "TeraFlowSDN" and s.path == ["region-a", "radio-1", "radio-2", "edge"] and s.vlans() == [210]
     assert net.load(net.hop("radio-1", "radio-2")) == 150.0
     assert [r.ids for r in referents.find("the slice on VLAN 210", net)] == [["legacy-l2"]]
+
+
+def test_a_link_listed_in_both_directions_is_one_hop():
+    """TeraFlowSDN needs each link once per direction; "the hop" must still mean one hop."""
+    def links(*pairs):
+        return [{"id": f"{a}=={b}", "a": a, "b": b, "radio": a.startswith("radio") and b.startswith("radio")} for a, b in pairs]
+    nodes = [{"id": "region-a"}, {"id": "radio-1", "radio": True}, {"id": "radio-2", "radio": True}, {"id": "edge"}]
+    one_way = [("region-a", "radio-1"), ("radio-1", "radio-2"), ("radio-2", "edge")]
+    back = [(b, a) for a, b in one_way]
+    for order in (one_way, one_way + back, back + one_way):
+        net = NetworkModel.from_snapshot({"topology": {"nodes": nodes, "links": links(*order)}, "slices": [], "services": []})
+        assert [h.name for h in net.radio_hops()] == ["radio-1|radio-2"]
+        assert net.path("region-a", "edge") == ["region-a", "radio-1", "radio-2", "edge"]
+        assert len(net.to_dict()["hops"]) == 1

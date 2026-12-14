@@ -33,7 +33,9 @@ def test_deliver_checked_approved_and_realized_with_its_floor():
     r = say(m, "approve")
     assert r["intent"]["state"] == "active"
     assert "slice-region-a-edge-300" in nsc.slices
-    assert ("slice-region-a-edge-300", {"acm": {"min_modulation": "MCS4"}}) in [c[1] for c in tfs.calls if c[0] == "update_service_settings"]
+    limits = [(c[1], c[2]) for c in tfs.calls if c[0] == "update_service_constraints"]      # what no L2SM request can carry
+    assert (("slice-region-a-edge-300",), {"capacity_gbps": 0.5, "latency_ms": 10.0,
+                                           "settings": {"acm": {"min_modulation": "MCS4"}}}) in limits
     assert m.store.audit_log(rec.id)[-1]["event"] == "applied"
 
 
@@ -88,11 +90,14 @@ def test_the_twin_decides_when_it_runs_and_finds_the_most_that_fits():
 
 
 def test_a_failed_action_is_rolled_back():
-    m, nsc, tfs, _ = build(fail_on="update_service_settings")
-    say(m, L2)                                       # the floor travels as service settings, which fail
+    m, nsc, tfs, _ = build()
+    tfs.fail_on = "update_service_constraints"       # the rate, the latency and the floor travel in an update, which fails
+    say(m, L2)
     r = say(m, "approve")
     assert m.store.get(r["intent"]["id"]).state == State.FAILED and "slice-region-a-edge-300" not in nsc.slices
-    m, nsc, tfs, _ = build(fail_on="update_service_constraints")
+    assert ("delete_l2vpn", ("slice-region-a-edge-300",), {}) in tfs.calls       # nothing half-made stays in TeraFlowSDN
+    m, nsc, tfs, _ = build()
+    tfs.fail_on = "update_service_constraints:backhaul-ran"                       # the delivery works, the change fails
     r = say(m, "Connect region-a and edge with 100 Mbps; double the backhaul")
     assert [e["kind"] for e in r["intent"]["expectations"]] == ["deliver", "change"]
     r = say(m, "approve")

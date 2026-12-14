@@ -17,7 +17,10 @@ BACKHAUL = {"id": "backhaul-ran", "description": "RAN backhaul", "bandwidth_mbps
 
 
 class FakeTFS:
-    """Records every call; get_device answers with the radios' current modulation."""
+    """
+    Records every call; get_device answers with the radios' current modulation.
+    fail_on names a call that fails, for every service or for one ("call:service").
+    """
 
     def __init__(self, fail_on: Optional[str] = None):
         self.calls: List[tuple] = []
@@ -34,7 +37,7 @@ class FakeTFS:
     def __getattr__(self, name):
         def record(*args, **kwargs):
             self.calls.append((name, args, kwargs))
-            if self.fail_on and name == self.fail_on:
+            if self.fail_on and self.fail_on in (name, f"{name}:{args[0] if args else ''}"):
                 raise RuntimeError("HTTP 500 from the controller")
             return {}
         return record

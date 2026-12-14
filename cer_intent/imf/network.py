@@ -473,7 +473,19 @@ class NetworkModel:
                    acm_margin_db=float(link_plan.get("acm_margin_db", self.plan.get("acm_margin_db", 1.0))))
 
     def radio_hops(self) -> List[Hop]:
-        return [self.hop(lk.a, lk.b) for lk in self.links if lk.radio]
+        """
+        The radio hops, each once. TeraFlowSDN lists a link per direction (its path
+        computation follows a link from its first end to its second only); such a pair
+        is one hop, named with its ends in order so that the name stays the same.
+        """
+        ends: Dict[frozenset, Tuple[str, str]] = {}
+        for lk in self.links:
+            if lk.radio:
+                pair = frozenset((lk.a, lk.b))
+                first = ends.setdefault(pair, (lk.a, lk.b))
+                if first != (lk.a, lk.b):
+                    ends[pair] = tuple(sorted(pair))
+        return [self.hop(a, b) for a, b in ends.values()]
 
     def hops(self, path: List[str]) -> List[Hop]:
         out = []

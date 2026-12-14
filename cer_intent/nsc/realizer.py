@@ -19,6 +19,16 @@ Radio and ACM settings, decided by CER-Intent's skills, have no place in the
 IETF models. They travel as TeraFlowSDN service settings (the "/settings"
 rule of the service the VPN created), where the Ceragon service handler
 applies them by fixed rules.
+
+What TeraFlowSDN cannot take from the IETF request goes in as the created
+service's SLA constraints, over the TFS-API:
+
+  * An L2VPN's bandwidth and latency. Its L2VPN interface checks a request
+    against RFC 8466, and then reads it by L3SM's names: it looks for
+    svc-input-bandwidth, and takes a QoS class only with the direction "both".
+    RFC 8466 has neither (svc-bandwidth, "bidirectional"), so no request can
+    carry them. The L2SM request has the bandwidth as RFC 8466 does, and no class.
+  * An L3VPN's latency when it is not in whole milliseconds, RFC 8299's unit.
 """
 from __future__ import annotations
 
@@ -82,6 +92,18 @@ def _bandwidth_bps(mapped: MappedSlice) -> Optional[int]:
     return int(round(mapped.slos.bandwidth_mbps * 1e6))
 
 
+def _whole_ms(latency_ms: float) -> int:
+    """RFC 8299's latency boundary: whole milliseconds (uint16), never looser than asked except below 1 ms."""
+    return min(max(int(latency_ms), 1), 65535)
+
+
+def _l2_bandwidth(vpn_id: str, cir: int) -> Dict[str, Any]:
+    """RFC 8466 svc-bandwidth: the committed rate each way, with a burst of 50 ms at that rate."""
+    return {"bandwidth": [
+        {"direction": f"ietf-l2vpn-svc:{way}-bw", "type": "ietf-l2vpn-svc:bw-per-svc", "vpn-id": vpn_id,
+         "cir": cir, "cbs": max(cir // 20, 1)} for way in ("input", "output")]}
+
+
 def _lan_prefix(ep: SliceEndpoint, customer: str, prefix_len: int) -> str:
     if ep.source_prefixes:
         return str(ipaddress.ip_interface(ep.source_prefixes[0]).network)
@@ -136,7 +158,7 @@ def build_l3sm(mapped: MappedSlice, mtu: int = DEFAULT_MTU) -> Tuple[Dict[str, A
                     "qos": {"qos-profile": {"classes": {"class": [{
                         "class-id": "qos-realtime",
                         "direction": "ietf-l3vpn-svc:both",
-                        "latency": {"latency-boundary": latency},
+                        "latency": {"latency-boundary": _whole_ms(latency)},
                         "bandwidth": {"guaranteed-bw-percent": 100},
                     }]}}},
                 },
@@ -174,15 +196,7 @@ def build_l2sm(mapped: MappedSlice, mtu: int = DEFAULT_MTU) -> Tuple[Dict[str, A
         vlan = ep.vlan_id if ep.vlan_id is not None else sorted(vlans)[0]
         service: Dict[str, Any] = {"svc-mtu": mtu}
         if bandwidth is not None:
-            service["svc-input-bandwidth"] = bandwidth
-            service["svc-output-bandwidth"] = bandwidth
-        if mapped.slos.max_latency_ms is not None:
-            service["qos"] = {"qos-profile": {"classes": {"class": [{
-                "class-id": "qos-realtime",
-                "direction": "ietf-l2vpn-svc:both",
-                "latency": {"latency-boundary": mapped.slos.max_latency_ms},
-                "bandwidth": {"guaranteed-bw-percent": 100},
-            }]}}}
+            service["svc-bandwidth"] = _l2_bandwidth(vpn_id, bandwidth)
         sites.append({
             "site-id": f"site_{ep.sdp_id}",
             "management": {"type": "ietf-l2vpn-svc:provider-managed"},
@@ -203,6 +217,7 @@ def build_l2sm(mapped: MappedSlice, mtu: int = DEFAULT_MTU) -> Tuple[Dict[str, A
                         "type": "ietf-l2vpn-svc:dot1q",
                         "dot1q-vlan-tagged": {"cvlan-id": vlan},
                     },
+                    "oam": {"md-name": "cer-intent", "md-level": 0},   # mandatory in RFC 8466
                 },
             }]},
         })
@@ -214,6 +229,7 @@ def build_l2sm(mapped: MappedSlice, mtu: int = DEFAULT_MTU) -> Tuple[Dict[str, A
             "customer-name": "cer-intent",
             "ce-vlan-preservation": True,
             "ce-vlan-cos-preservation": True,
+            "frame-delivery": {"multicast-gp-port-mapping": "ietf-l2vpn-svc:static-mapping"},   # mandatory in RFC 8466
         }]},
         "sites": {"site": sites},
     }}
@@ -328,13 +344,32 @@ class Realizer:
                 result.controller_response = self.tfs_client.create_l2vpn(result.payload)
             else:
                 result.controller_response = self.tfs_client.create_l3vpn(result.payload)
-            if result.service_settings and self.mode == "ietf":
-                self.tfs_client.update_service_settings(mapped.slice_id, result.service_settings)
+            if self.mode == "ietf":
+                limits = self._limits_outside_the_request(mapped, technology)
+                if limits:
+                    self.tfs_client.update_service_constraints(
+                        mapped.slice_id, settings=result.service_settings or None, **limits)
+                elif result.service_settings:
+                    self.tfs_client.update_service_settings(mapped.slice_id, result.service_settings)
             result.status = "sent"
         except Exception as e:  # pylint: disable=broad-except
             logger.warning("Realization of %s failed: %s", mapped.slice_id, e)
             result.status, result.error = "failed", str(e)
         return result
+
+    @staticmethod
+    def _limits_outside_the_request(mapped: MappedSlice, technology: str) -> Dict[str, float]:
+        """The committed rate and latency TeraFlowSDN does not take from the IETF request (see the module's text)."""
+        limits: Dict[str, float] = {}
+        latency = mapped.slos.max_latency_ms
+        if technology == L2VPN:
+            if mapped.slos.bandwidth_mbps is not None:
+                limits["capacity_gbps"] = mapped.slos.bandwidth_mbps / 1000.0
+            if latency is not None:
+                limits["latency_ms"] = float(latency)
+        elif latency is not None and latency != _whole_ms(latency):
+            limits["latency_ms"] = float(latency)
+        return limits
 
     def withdraw(self, slice_id: str, technology: str) -> Dict[str, Any]:
         if self.mode in ("dry-run", "tfs-api") or self.tfs_client is None:
